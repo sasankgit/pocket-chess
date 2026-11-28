@@ -1,8 +1,9 @@
-import 'dart:math';
-
 import 'package:chess/chess.dart' as chess;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+
+import 'chess_engine.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,6 +14,7 @@ void main() async {
 const ink = Color(0xFF17211D);
 const forest = Color(0xFF244B3C);
 const cream = Color(0xFFF5F2E9);
+const checkRed = Color(0xFF9B352A);
 
 class ChessApp extends StatelessWidget {
   const ChessApp({super.key});
@@ -438,15 +440,19 @@ class _GamePageState extends State<GamePage> {
   final chess.Chess game = chess.Chess();
   String? selected;
   List<String> legalTargets = [];
-  bool thinking = false;
+  Object? _computerRequest;
 
+  bool get thinking => _computerRequest != null;
   bool get computerTurn => widget.vsComputer && game.turn == chess.Color.BLACK;
+  String get _sideToMove => game.turn == chess.Color.WHITE ? 'White' : 'Black';
+  String get _winner => game.turn == chess.Color.WHITE ? 'Black' : 'White';
 
-  void _tapSquare(String square) {
+  Future<void> _tapSquare(String square) async {
     if (thinking || computerTurn || game.game_over) return;
+    var moved = false;
     setState(() {
       if (selected != null && legalTargets.contains(square)) {
-        game.move({'from': selected, 'to': square, 'promotion': 'q'});
+        moved = game.move({'from': selected, 'to': square, 'promotion': 'q'});
         selected = null;
         legalTargets = [];
       } else {
@@ -464,58 +470,73 @@ class _GamePageState extends State<GamePage> {
         }
       }
     });
-    if (widget.vsComputer &&
-        game.turn == chess.Color.BLACK &&
-        !game.game_over) {
-      _computerMove();
-    }
+    if (!moved) return;
+
+    await _showKingWarning();
+    if (mounted && computerTurn && !game.game_over) await _computerMove();
   }
 
   Future<void> _computerMove() async {
-    setState(() => thinking = true);
-    await Future<void>.delayed(const Duration(milliseconds: 450));
-    if (!mounted || game.game_over) return;
-    final moves = List<chess.Move>.from(game.moves({'asObjects': true}));
-    if (moves.isNotEmpty) {
-      int value(chess.PieceType? piece) => switch (piece?.name) {
-        'p' => 1,
-        'n' || 'b' => 3,
-        'r' => 5,
-        'q' => 9,
-        'k' => 20,
-        _ => 0,
-      };
-      // Use capture/promotion value as a small, transparent strength ladder.
-      final ordered = List<chess.Move>.from(moves)
-        ..sort((a, b) {
-          final scoreA = value(a.captured) * 10 + value(a.promotion) * 8;
-          final scoreB = value(b.captured) * 10 + value(b.promotion) * 8;
-          return scoreB.compareTo(scoreA);
-        });
-      final pickFrom = switch (widget.difficulty) {
-        'Easy' => ordered.length,
-        'Medium' => min(4, ordered.length),
-        _ => 1,
-      };
-      final choice = ordered[Random().nextInt(pickFrom)];
-      game.move(choice);
-    }
-    setState(() => thinking = false);
+    final request = Object();
+    setState(() => _computerRequest = request);
+    final move = await compute(findComputerMove, (
+      fen: game.fen,
+      difficulty: widget.difficulty,
+    ));
+    if (!mounted || _computerRequest != request) return;
+
+    var moved = false;
+    setState(() {
+      _computerRequest = null;
+      if (move != null) moved = game.move(move);
+    });
+    if (moved) await _showKingWarning();
+  }
+
+  Future<void> _showKingWarning() async {
+    if (!game.in_check) return;
+    final mate = game.in_checkmate;
+    if (!mate && game.in_draw) return;
+
+    final startNewGame = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Icon(
+          mate ? Icons.emoji_events_rounded : Icons.warning_amber_rounded,
+          color: mate ? forest : checkRed,
+        ),
+        title: Text(mate ? 'Checkmate!' : 'Check!'),
+        content: Text(
+          mate ? '$_winner wins.' : '$_sideToMove’s king is under attack.',
+          textAlign: TextAlign.center,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(mate ? 'View board' : 'Continue'),
+          ),
+          if (mate)
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('New game'),
+            ),
+        ],
+      ),
+    );
+    if (mounted && startNewGame == true) _resetGame();
   }
 
   String get status {
-    if (game.in_checkmate) {
-      return '${game.turn == chess.Color.WHITE ? 'Black' : 'White'} wins by checkmate';
-    }
+    if (game.in_checkmate) return '$_winner wins by checkmate';
     if (game.in_draw) return 'Draw game';
     if (thinking) return 'Computer is thinking…';
-    final side = game.turn == chess.Color.WHITE ? 'White' : 'Black';
-    return '$side to move${game.in_check ? ' · Check!' : ''}';
+    return '$_sideToMove to move${game.in_check ? ' · Check!' : ''}';
   }
 
   void _undo() {
     if (game.history.isEmpty) return;
     setState(() {
+      _computerRequest = null;
       game.undo();
       if (widget.vsComputer &&
           game.turn == chess.Color.BLACK &&
@@ -527,9 +548,19 @@ class _GamePageState extends State<GamePage> {
     });
   }
 
+  void _resetGame() {
+    setState(() {
+      _computerRequest = null;
+      game.reset();
+      selected = null;
+      legalTargets = [];
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final ended = game.game_over;
+    final inCheck = game.in_check;
     return Scaffold(
       appBar: AppBar(
         backgroundColor: cream,
@@ -576,6 +607,7 @@ class _GamePageState extends State<GamePage> {
                 aspectRatio: 1,
                 child: _Board(
                   game: game,
+                  inCheck: inCheck,
                   selected: selected,
                   targets: legalTargets,
                   onTap: _tapSquare,
@@ -587,23 +619,38 @@ class _GamePageState extends State<GamePage> {
               margin: const EdgeInsets.symmetric(horizontal: 24),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: inCheck && !ended
+                    ? const Color(0xFFFFE5DE)
+                    : Colors.white,
                 borderRadius: BorderRadius.circular(16),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(
-                    ended ? Icons.emoji_events_rounded : Icons.circle,
+                    ended
+                        ? Icons.emoji_events_rounded
+                        : inCheck
+                        ? Icons.warning_amber_rounded
+                        : Icons.circle,
                     size: 14,
-                    color: ended ? const Color(0xFFBD8D36) : forest,
+                    color: ended
+                        ? const Color(0xFFBD8D36)
+                        : inCheck
+                        ? checkRed
+                        : forest,
                   ),
                   const SizedBox(width: 9),
-                  Text(
-                    status,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: ink,
+                  Flexible(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        status,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: ink,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -624,11 +671,7 @@ class _GamePageState extends State<GamePage> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: () => setState(() {
-                        game.reset();
-                        selected = null;
-                        legalTargets = [];
-                      }),
+                      onPressed: _resetGame,
                       icon: const Icon(Icons.refresh_rounded),
                       label: const Text('New game'),
                     ),
@@ -676,11 +719,13 @@ class _PlayerChip extends StatelessWidget {
 class _Board extends StatelessWidget {
   const _Board({
     required this.game,
+    required this.inCheck,
     required this.selected,
     required this.targets,
     required this.onTap,
   });
   final chess.Chess game;
+  final bool inCheck;
   final String? selected;
   final List<String> targets;
   final ValueChanged<String> onTap;
@@ -705,17 +750,22 @@ class _Board extends StatelessWidget {
               final light = (row + col).isEven;
               final piece = game.get(square);
               final isSelected = selected == square;
+              final whitePawn =
+                  piece?.type == chess.PieceType.PAWN &&
+                  piece?.color == chess.Color.WHITE;
+              final kingInCheck =
+                  inCheck &&
+                  piece?.type == chess.PieceType.KING &&
+                  piece?.color == game.turn;
               final target = targets.contains(square);
-              final pieceSymbol =
-                  piece?.color == chess.Color.WHITE &&
-                      piece?.type == chess.PieceType.PAWN
-                  ? '♙'
-                  : symbols[piece?.type.name];
               return Expanded(
                 child: GestureDetector(
+                  key: ValueKey(square),
                   onTap: () => onTap(square),
                   child: Container(
-                    color: isSelected
+                    color: kingInCheck
+                        ? const Color(0xFFDB7464)
+                        : isSelected
                         ? const Color(0xFFB9C978)
                         : light
                         ? const Color(0xFFE8DFC8)
@@ -723,9 +773,17 @@ class _Board extends StatelessWidget {
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
-                        if (piece != null)
+                        if (whitePawn)
+                          Semantics(
+                            label: 'White pawn',
+                            child: const CustomPaint(
+                              size: Size.square(36),
+                              painter: _WhitePawnPainter(),
+                            ),
+                          )
+                        else if (piece != null)
                           Text(
-                            pieceSymbol ?? '',
+                            symbols[piece.type.name] ?? '',
                             style: TextStyle(
                               fontSize: 39,
                               height: 1,
@@ -801,4 +859,49 @@ class _Board extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _WhitePawnPainter extends CustomPainter {
+  const _WhitePawnPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.shortestSide / 36;
+    canvas.save();
+    canvas.translate(
+      (size.width - 36 * scale) / 2,
+      (size.height - 36 * scale) / 2,
+    );
+    canvas.scale(scale);
+
+    final pawn = Path()
+      ..moveTo(14, 14)
+      ..cubicTo(9, 10, 12, 3, 18, 3)
+      ..cubicTo(24, 3, 27, 10, 22, 14)
+      ..lineTo(24, 14)
+      ..quadraticBezierTo(26, 14, 26, 16)
+      ..quadraticBezierTo(26, 18, 23, 18)
+      ..cubicTo(23, 23, 25, 25, 28, 27)
+      ..quadraticBezierTo(30, 29, 30, 32)
+      ..lineTo(6, 32)
+      ..quadraticBezierTo(6, 29, 8, 27)
+      ..cubicTo(11, 25, 13, 23, 13, 18)
+      ..quadraticBezierTo(10, 18, 10, 16)
+      ..quadraticBezierTo(10, 14, 12, 14)
+      ..close();
+
+    canvas.drawPath(pawn, Paint()..color = Colors.white);
+    canvas.drawPath(
+      pawn,
+      Paint()
+        ..color = ink
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_WhitePawnPainter oldDelegate) => false;
 }

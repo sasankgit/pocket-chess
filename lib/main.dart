@@ -15,6 +15,8 @@ const ink = Color(0xFF17211D);
 const forest = Color(0xFF244B3C);
 const cream = Color(0xFFF5F2E9);
 const checkRed = Color(0xFF9B352A);
+const bannerAdUnitId = 'ca-app-pub-7422399256358629/4571774475';
+const interstitialAdUnitId = 'ca-app-pub-7422399256358629/8730365549';
 
 class ChessApp extends StatelessWidget {
   const ChessApp({super.key});
@@ -46,30 +48,24 @@ class _HomePageState extends State<HomePage> {
   String difficulty = 'Medium';
   InterstitialAd? _interstitial;
   bool _showingInterstitial = false;
-  bool _pendingHomeAd = true;
-  static const bannerId = 'ca-app-pub-7422399256358629/7977747610';
-  static const interstitialId = 'ca-app-pub-7422399256358629/7490662452';
 
   @override
   void initState() {
     super.initState();
     _loadInterstitial();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _showInterstitial());
   }
 
   void _loadInterstitial() {
     InterstitialAd.load(
-      adUnitId: interstitialId,
+      adUnitId: interstitialAdUnitId,
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) {
-          _interstitial = ad;
-          if (_pendingHomeAd && mounted) {
-            _pendingHomeAd = false;
-            WidgetsBinding.instance.addPostFrameCallback(
-              (_) => _showInterstitial(),
-            );
+          if (!mounted) {
+            ad.dispose();
+            return;
           }
+          _interstitial = ad;
         },
         onAdFailedToLoad: (_) => _interstitial = null,
       ),
@@ -80,7 +76,6 @@ class _HomePageState extends State<HomePage> {
     if (!mounted || _showingInterstitial) return;
     final ad = _interstitial;
     if (ad == null) return;
-    _pendingHomeAd = false;
     _interstitial = null;
     _showingInterstitial = true;
     ad.fullScreenContentCallback = FullScreenContentCallback(
@@ -99,40 +94,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _startGame(bool vsComputer) async {
-    await _showBeforeNavigation();
-    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) =>
             GamePage(vsComputer: vsComputer, difficulty: difficulty),
       ),
     );
-    if (mounted) {
-      _pendingHomeAd = true;
-      _showInterstitial();
-    }
-  }
-
-  Future<void> _showBeforeNavigation() async {
-    final ad = _interstitial;
-    if (ad == null) return;
-    _interstitial = null;
-    _showingInterstitial = true;
-    ad.fullScreenContentCallback = FullScreenContentCallback(
-      onAdDismissedFullScreenContent: (ad) {
-        ad.dispose();
-        _showingInterstitial = false;
-        _loadInterstitial();
-      },
-      onAdFailedToShowFullScreenContent: (ad, _) {
-        ad.dispose();
-        _showingInterstitial = false;
-        _loadInterstitial();
-      },
-    );
-    await ad.show();
-    // The ad's full-screen callback resets this flag and requests the next ad.
-    // Navigation can proceed immediately after showing begins.
+    if (mounted) _showInterstitial();
   }
 
   @override
@@ -147,7 +115,6 @@ class _HomePageState extends State<HomePage> {
       body: SafeArea(
         child: Column(
           children: [
-            const _BannerAd(),
             Expanded(
               child: Center(
                 child: SingleChildScrollView(
@@ -397,14 +364,23 @@ class _BannerAd extends StatefulWidget {
 
 class _BannerAdState extends State<_BannerAd> {
   BannerAd? _ad;
+  bool _loaded = false;
   @override
   void initState() {
     super.initState();
     _ad = BannerAd(
-      adUnitId: _HomePageState.bannerId,
+      adUnitId: bannerAdUnitId,
       size: AdSize.banner,
       request: const AdRequest(),
-      listener: BannerAdListener(onAdFailedToLoad: (ad, _) => ad.dispose()),
+      listener: BannerAdListener(
+        onAdLoaded: (ad) {
+          if (mounted) setState(() => _loaded = true);
+        },
+        onAdFailedToLoad: (ad, _) {
+          ad.dispose();
+          if (mounted) setState(() => _ad = null);
+        },
+      ),
     )..load();
   }
 
@@ -420,7 +396,9 @@ class _BannerAdState extends State<_BannerAd> {
     width: double.infinity,
     alignment: Alignment.center,
     color: Colors.white,
-    child: _ad == null ? const SizedBox.shrink() : AdWidget(ad: _ad!),
+    child: !_loaded || _ad == null
+        ? const SizedBox.shrink()
+        : AdWidget(ad: _ad!),
   );
 }
 
@@ -562,6 +540,7 @@ class _GamePageState extends State<GamePage> {
     final ended = game.game_over;
     final inCheck = game.in_check;
     return Scaffold(
+      bottomNavigationBar: const SafeArea(top: false, child: _BannerAd()),
       appBar: AppBar(
         backgroundColor: cream,
         title: Text(

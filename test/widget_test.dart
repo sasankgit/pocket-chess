@@ -3,11 +3,23 @@ import 'dart:ui' show ImageByteFormat;
 import 'package:chess2player/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_mobile_ads/src/ad_instance_manager.dart';
 
 const _gameImageKey = ValueKey('game image');
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(
+        MethodChannel(
+          'plugins.flutter.io/google_mobile_ads',
+          StandardMethodCodec(AdMessageCodec()),
+        ),
+        (call) async => null,
+      );
+
   testWidgets('White pawns render a solid white head and body', (tester) async {
     await _openBoard(tester);
     final imageFinder = find.byKey(_gameImageKey);
